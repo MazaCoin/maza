@@ -1,0 +1,164 @@
+// Copyright (c) 2026 The Maza Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+// The vectors here are the cross-implementation contract: the MazaPay engine
+// (mazapay/tests/test_swaps.py) and the mobile wallet
+// (android/src/com/mazawallet/crypto/SelfTest.java) assert the same values. If
+// this test changes, an escrow funded by one implementation could become
+// unspendable by another, so keep all three in step.
+
+#include "swap/htlc.h"
+
+#include "chainparams.h"
+#include "chainparamsbase.h"
+#include "crypto/sha256.h"
+#include "utilstrencodings.h"
+
+#include <boost/test/unit_test.hpp>
+
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+std::vector<unsigned char> Sha256Of(const std::vector<unsigned char>& in)
+{
+    std::vector<unsigned char> out(32);
+    CSHA256().Write(in.data(), in.size()).Finalize(out.data());
+    return out;
+}
+
+std::vector<unsigned char> Sha256Of(const std::string& in)
+{
+    return Sha256Of(std::vector<unsigned char>(in.begin(), in.end()));
+}
+
+std::vector<unsigned char> CompressedKey(unsigned char header, unsigned char fill)
+{
+    std::vector<unsigned char> key(33, fill);
+    key[0] = header;
+    return key;
+}
+
+struct Fixture {
+    Fixture()
+    {
+        SelectParams(CBaseChainParams::MAIN);
+        secret = Sha256Of(std::string("preimage"));
+        hash = Sha256Of(secret);
+        claimPub = CPubKey(CompressedKey(0x02, 0xaa));
+        refundPub = CPubKey(CompressedKey(0x03, 0xbb));
+        redeem = htlc::BuildRedeemScript(hash, claimPub, refundPub, 900000);
+    }
+
+    std::vector<unsigned char> secret;
+    std::vector<unsigned char> hash;
+    CPubKey claimPub;
+    CPubKey refundPub;
+    CScript redeem;
+};
+
+} // anonymous namespace
+
+BOOST_AUTO_TEST_SUITE(htlc_tests)
+
+BOOST_AUTO_TEST_CASE(htlc_redeem_script_matches_other_implementations)
+{
+    Fixture f;
+
+    BOOST_CHECK_EQUAL(HexStr(f.secret),
+        "107661134f21fc7c02223d50ab9eb3600bc3ffc3712423a1e47bb1f9a9dbf55f");
+    BOOST_CHECK_EQUAL(HexStr(f.hash),
+        "6c60f404f8167a38fc70eaf8aa17ac351023bef86bcb9d1086a19afe95bd5333");
+
+    const std::string redeemHex = HexStr(f.redeem);
+    BOOST_CHECK_EQUAL(redeemHex,
+        "63a8206c60f404f8167a38fc70eaf8aa17ac351023bef86bcb9d1086a19afe95"
+        "bd5333882102aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        "aaaaaaaaaaaaac6703a0bb0db1752103bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbac68");
+
+    // The locktime must be the minimal script number for 900000.
+    BOOST_CHECK(redeemHex.find("6703a0bb0db175") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(htlc_p2sh_uses_maza_prefix_and_shape)
+{
+    Fixture f;
+
+    const std::string address = htlc::P2SHAddress(f.redeem);
+    BOOST_CHECK_EQUAL(address, "525scWhzWCxfzpQyLuhhyfJJWQTULbGXh3");
+
+    const CScript spk = htlc::P2SHScriptPubKey(f.redeem);
+    const std::string spkHex = HexStr(spk);
+    BOOST_CHECK_EQUAL(spkHex, "a914fcc13870bd14e4f218596def48a758c9ff7771a987");
+
+    // P2SH is a914<20>87. The P2PKH shape 76a914<20>88ac would silently send
+    // funds to an unspendable script, so assert it cannot appear here.
+    BOOST_CHECK_EQUAL(spk.size(), 23u);
+    BOOST_CHECK_EQUAL(spkHex.substr(0, 4), "a914");
+    BOOST_CHECK_EQUAL(spkHex.substr(spkHex.size() - 2), "87");
+    BOOST_CHECK(spkHex.find("76a914") == std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(htlc_claim_reveals_the_secret)
+{
+    Fixture f;
+    const std::vector<unsigned char> sig(70, 0x45);
+    const CScript claimSig = htlc::ClaimScriptSig(sig, f.secret, f.redeem);
+
+    std::vector<unsigned char> extracted;
+    BOOST_CHECK(htlc::ExtractClaimSecret(claimSig, f.hash, extracted));
+    BOOST_CHECK_EQUAL_COLLECTIONS(extracted.begin(), extracted.end(), f.secret.begin(), f.secret.end());
+
+    // A spend against a different hash reveals nothing.
+    std::vector<unsigned char> wrongHash = f.hash;
+    wrongHash[0] ^= 0xff;
+    BOOST_CHECK(!htlc::ExtractClaimSecret(claimSig, wrongHash, extracted));
+
+    // A tampered preimage does not satisfy the hash.
+    std::vector<unsigned char> tampered = f.secret;
+    tampered[5] ^= 0x01;
+    const CScript tamperedSig = htlc::ClaimScriptSig(sig, tampered, f.redeem);
+    BOOST_CHECK(!htlc::ExtractClaimSecret(tamperedSig, f.hash, extracted));
+}
+
+BOOST_AUTO_TEST_CASE(htlc_refund_branch_is_distinguished)
+{
+    Fixture f;
+    const std::vector<unsigned char> sig(70, 0x45);
+    const CScript claimSig = htlc::ClaimScriptSig(sig, f.secret, f.redeem);
+    const CScript refundSig = htlc::RefundScriptSig(sig, f.redeem);
+
+    BOOST_CHECK(htlc::IsRefundSpend(refundSig, f.redeem));
+    BOOST_CHECK(!htlc::IsRefundSpend(claimSig, f.redeem));
+
+    std::vector<unsigned char> extracted;
+    BOOST_CHECK(!htlc::ExtractClaimSecret(refundSig, f.hash, extracted));
+
+    // A refund of a different escrow is not this escrow's refund.
+    const CScript other = htlc::BuildRedeemScript(f.hash, f.refundPub, f.claimPub, 900000);
+    BOOST_CHECK(!htlc::IsRefundSpend(refundSig, other));
+}
+
+BOOST_AUTO_TEST_CASE(htlc_rejects_malformed_escrows)
+{
+    Fixture f;
+
+    BOOST_CHECK_THROW(htlc::BuildRedeemScript(std::vector<unsigned char>(31, 0x11), f.claimPub, f.refundPub, 900000),
+                      std::invalid_argument);
+
+    const CPubKey uncompressed(std::vector<unsigned char>(65, 0x04));
+    BOOST_CHECK_THROW(htlc::BuildRedeemScript(f.hash, uncompressed, f.refundPub, 900000),
+                      std::invalid_argument);
+
+    BOOST_CHECK_THROW(htlc::BuildRedeemScript(f.hash, f.claimPub, f.refundPub, 0),
+                      std::invalid_argument);
+
+    BOOST_CHECK_THROW(htlc::ClaimScriptSig(std::vector<unsigned char>(70, 0x45), std::vector<unsigned char>(16, 0x01), f.redeem),
+                      std::invalid_argument);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
