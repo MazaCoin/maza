@@ -7,6 +7,10 @@ DIST_SUBDIRS = secp256k1 univalue
 AM_LDFLAGS = $(PTHREAD_CFLAGS) $(LIBTOOL_LDFLAGS) $(HARDENED_LDFLAGS)
 AM_CXXFLAGS = $(HARDENED_CXXFLAGS) $(ERROR_CXXFLAGS)
 AM_CPPFLAGS = $(HARDENED_CPPFLAGS)
+# Boost 1.83+ no longer puts the Bind placeholders (_1, _2, ...) in the
+# global namespace unless this is defined; this tree's 0.16-era code uses
+# them unqualified.
+AM_CPPFLAGS += -DBOOST_BIND_GLOBAL_PLACEHOLDERS
 EXTRA_LIBRARIES =
 
 if EMBEDDED_UNIVALUE
