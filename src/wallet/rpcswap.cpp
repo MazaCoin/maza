@@ -130,8 +130,18 @@ UniValue SpendEscrow(CWallet* pwallet, SwapStore& store, SwapRecord& rec, bool c
     if (rec.status == "claimed" || rec.status == "refunded") {
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "swap is already " + rec.status);
     }
-    if (claim && secret.size() != 32) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "secret must be 32 bytes");
+    if (claim) {
+        if (secret.size() != 32) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "secret must be 32 bytes");
+        }
+        // Check the preimage ourselves: an incorrect secret still produces a
+        // well-formed transaction, and only consensus would reject it.
+        unsigned char digest[32];
+        CSHA256().Write(secret.data(), secret.size()).Finalize(digest);
+        const std::vector<unsigned char> expected = ParseHex(rec.secret_hash);
+        if (expected.size() != 32 || !std::equal(expected.begin(), expected.end(), digest)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "secret does not hash to this swap's secret_hash");
+        }
     }
     if (!claim && chainActive.Height() < rec.locktime) {
         throw JSONRPCError(RPC_INVALID_PARAMETER,
@@ -211,6 +221,16 @@ UniValue SpendEscrow(CWallet* pwallet, SwapStore& store, SwapRecord& rec, bool c
         throw JSONRPCError(RPC_WALLET_ERROR, "broadcast rejected: " + state.GetRejectReason());
     }
 
+    // CommitTransaction logs and swallows a mempool rejection (it returns true
+    // regardless), so confirm the spend actually landed before recording it.
+    if (!mempool.exists(tx->GetHash())) {
+        const CWalletTx* mined = pwallet->GetWalletTx(tx->GetHash());
+        if (mined == nullptr || mined->GetDepthInMainChain() <= 0) {
+            throw JSONRPCError(RPC_WALLET_ERROR,
+                               "the spend did not enter the mempool; the swap record is unchanged");
+        }
+    }
+
     rec.status = claim ? "claimed" : "refunded";
     if (claim) rec.secret = HexStr(secret);
     rec.updated_ts = GetTime();
@@ -238,7 +258,7 @@ UniValue swapcreate(const JSONRPCRequest& request)
             "3. \"cp_pubkey\"    (string, required) counterparty 33-byte compressed pubkey, hex.\n"
             "                    For offer/accept this is their CLAIM key; for claim it is their REFUND key.\n"
             "4. amount          (numeric or string, required) MAZA to escrow\n"
-            "5. \"secret_hash\"  (string, required for accept) counterparty's 32-byte SHA-256, hex\n"
+            "5. \"secret_hash\"  (string, required for accept and claim) the 32-byte SHA-256, hex\n"
             "6. refund_blocks   (numeric, optional, default 288) blocks until our refund is spendable\n"
             "\nResult: the swap record. For role 'offer' the generated secret is returned once.\n"
             "\nExamples:\n"
@@ -264,9 +284,12 @@ UniValue swapcreate(const JSONRPCRequest& request)
 
     std::vector<unsigned char> secret;
     std::vector<unsigned char> secretHash;
-    if (role == "accept") {
+    // A claimer must never mint the preimage: it learns the hash from the
+    // counterparty and only later learns the secret, which is what makes the
+    // reveal meaningful. Only the offer role generates a secret.
+    if (role == "accept" || role == "claim") {
         if (request.params.size() < 5) {
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "accept requires the counterparty secret_hash");
+            throw JSONRPCError(RPC_INVALID_PARAMETER, role + " requires the counterparty secret_hash");
         }
         secretHash = HexArg(request.params[4], "secret_hash");
         if (secretHash.size() != 32) {
