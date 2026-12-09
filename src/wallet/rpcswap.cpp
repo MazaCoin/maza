@@ -124,7 +124,7 @@ CPubKey OurKey(CWallet* pwallet, const std::string& label, std::string& addressO
 
 /** Build, sign and broadcast a spend of the escrow. */
 UniValue SpendEscrow(CWallet* pwallet, SwapStore& store, SwapRecord& rec, bool claim,
-                     const std::vector<unsigned char>& secret)
+                     const std::vector<unsigned char>& secret, CAmount fee)
 {
     if (rec.funding_txid.empty() || rec.funding_vout < 0) {
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "swap is not funded");
@@ -176,8 +176,7 @@ UniValue SpendEscrow(CWallet* pwallet, SwapStore& store, SwapRecord& rec, bool c
     }
 
     const CScript redeem = RedeemOf(rec);
-    const CAmount fee = DEFAULT_SWAP_FEE;
-    if (rec.satoshis - fee <= 0) {
+    if (fee <= 0 || rec.satoshis - fee <= 0) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, "escrow value does not cover the spend fee");
     }
 
@@ -471,13 +470,14 @@ UniValue swapclaim(const JSONRPCRequest& request)
 {
     CWallet* pwallet = GetWalletForJSONRPCRequest(request);
     if (!EnsureWalletIsAvailable(pwallet, request.fHelp)) return NullUniValue;
-    if (request.fHelp || request.params.size() != 2) {
+    if (request.fHelp || request.params.size() < 2 || request.params.size() > 3) {
         throw std::runtime_error(
-            "swapclaim \"swap_id\" \"secret\"\n"
+            "swapclaim \"swap_id\" \"secret\" ( fee_sat )\n"
             "\nClaim an escrow whose claim branch this wallet holds, revealing the secret.\n"
             "\nArguments:\n"
             "1. \"swap_id\" (string, required) id returned by swapcreate\n"
             "2. \"secret\"  (string, required) the 32-byte preimage, hex\n"
+            "3. fee_sat     (numeric, optional, default 20000) spend fee in satoshis\n"
             "\nResult: the updated swap record plus \"spend_txid\".\n"
             "\nExamples:\n"
             + HelpExampleCli("swapclaim", "\"swp1a2b...\" \"1076...\"")
@@ -491,19 +491,25 @@ UniValue swapclaim(const JSONRPCRequest& request)
         throw JSONRPCError(RPC_INVALID_PARAMETER, "this wallet does not hold the claim branch of that swap");
     }
     const std::vector<unsigned char> secret = HexArg(request.params[1], "secret");
-    return SpendEscrow(pwallet, store, rec, true, secret);
+    CAmount fee = DEFAULT_SWAP_FEE;
+    if (request.params.size() == 3) {
+        fee = AmountFromValue(request.params[2]);
+        if (fee <= 0) throw JSONRPCError(RPC_INVALID_PARAMETER, "fee must be positive");
+    }
+    return SpendEscrow(pwallet, store, rec, true, secret, fee);
 }
 
 UniValue swaprefund(const JSONRPCRequest& request)
 {
     CWallet* pwallet = GetWalletForJSONRPCRequest(request);
     if (!EnsureWalletIsAvailable(pwallet, request.fHelp)) return NullUniValue;
-    if (request.fHelp || request.params.size() != 1) {
+    if (request.fHelp || request.params.size() < 1 || request.params.size() > 2) {
         throw std::runtime_error(
-            "swaprefund \"swap_id\"\n"
+            "swaprefund \"swap_id\" ( fee_sat )\n"
             "\nRefund an escrow this wallet funds, once the locktime height is reached.\n"
             "\nArguments:\n"
             "1. \"swap_id\" (string, required) id returned by swapcreate\n"
+            "2. fee_sat     (numeric, optional, default 20000) spend fee in satoshis\n"
             "\nResult: the updated swap record plus \"spend_txid\".\n"
             "\nExamples:\n"
             + HelpExampleCli("swaprefund", "\"swp1a2b...\"")
@@ -516,7 +522,12 @@ UniValue swaprefund(const JSONRPCRequest& request)
     if (rec.our_branch != "refund") {
         throw JSONRPCError(RPC_INVALID_PARAMETER, "this wallet does not hold the refund branch of that swap");
     }
-    return SpendEscrow(pwallet, store, rec, false, std::vector<unsigned char>());
+    CAmount fee = DEFAULT_SWAP_FEE;
+    if (request.params.size() == 2) {
+        fee = AmountFromValue(request.params[1]);
+        if (fee <= 0) throw JSONRPCError(RPC_INVALID_PARAMETER, "fee must be positive");
+    }
+    return SpendEscrow(pwallet, store, rec, false, std::vector<unsigned char>(), fee);
 }
 
 UniValue swapadoptfunding(const JSONRPCRequest& request)
@@ -640,7 +651,9 @@ UniValue swapget(const JSONRPCRequest& request)
     if (request.fHelp || request.params.size() != 1) {
         throw std::runtime_error(
             "swapget \"swap_id\"\n"
-            "\nReturn one swap record.\n"
+            "\nReturn one swap record. funding_height is the block the funding transaction\n"
+            "confirmed in, or 0 while that transaction is still unconfirmed — it is not a\n"
+            "claim that the escrow sits in block zero.\n"
             "\nArguments:\n"
             "1. \"swap_id\" (string, required)\n"
             "\nResult: the swap record.\n"
@@ -686,8 +699,8 @@ static const CRPCCommand commands[] =
     { "swap",               "swapcreate",             &swapcreate,             {"role", "target_chain", "cp_pubkey", "amount", "secret_hash", "refund_blocks"} },
     { "swap",               "swapfund",               &swapfund,               {"swap_id"} },
     { "swap",               "swapadoptfunding",       &swapadoptfunding,       {"swap_id", "txid", "vout"} },
-    { "swap",               "swapclaim",              &swapclaim,              {"swap_id", "secret"} },
-    { "swap",               "swaprefund",             &swaprefund,             {"swap_id"} },
+    { "swap",               "swapclaim",              &swapclaim,              {"swap_id", "secret", "fee_sat"} },
+    { "swap",               "swaprefund",             &swaprefund,             {"swap_id", "fee_sat"} },
     { "swap",               "swapget",                &swapget,                {"swap_id"} },
     { "swap",               "swaplist",               &swaplist,               {"status"} },
 };

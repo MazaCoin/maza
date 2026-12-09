@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include <sync.h>
 #include <univalue.h>
 
 /**
@@ -75,6 +76,10 @@ public:
 private:
     SwapRecord* Find(const std::string& id);
 
+    // RPC handlers run on multiple threads, so every access to the record vector
+    // is serialised. A SwapRecord* from Get() is only valid until the next call
+    // that mutates the store; callers copy what they need before releasing.
+    mutable CCriticalSection cs_swaprecords;
     std::string m_path;
     std::vector<SwapRecord> m_records;
 };

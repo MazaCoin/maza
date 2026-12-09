@@ -107,16 +107,19 @@ SwapRecord* SwapStore::Find(const std::string& id)
 
 SwapRecord* SwapStore::Get(const std::string& id)
 {
+    LOCK(cs_swaprecords);
     return Find(id);
 }
 
 std::vector<SwapRecord> SwapStore::List() const
 {
+    LOCK(cs_swaprecords);
     return m_records;
 }
 
 bool SwapStore::Add(const SwapRecord& rec)
 {
+    LOCK(cs_swaprecords);
     if (Find(rec.id) != nullptr) return false;
     m_records.push_back(rec);
     return true;
@@ -124,6 +127,7 @@ bool SwapStore::Add(const SwapRecord& rec)
 
 bool SwapStore::Update(const SwapRecord& rec)
 {
+    LOCK(cs_swaprecords);
     SwapRecord* existing = Find(rec.id);
     if (existing == nullptr) return false;
     *existing = rec;
@@ -132,6 +136,7 @@ bool SwapStore::Update(const SwapRecord& rec)
 
 bool SwapStore::Load()
 {
+    LOCK(cs_swaprecords);
     m_records.clear();
     std::ifstream in(m_path);
     if (!in.good()) return true;  // no file yet is not an error
@@ -149,6 +154,7 @@ bool SwapStore::Load()
 
 bool SwapStore::Save() const
 {
+    LOCK(cs_swaprecords);
     UniValue arr(UniValue::VARR);
     for (const SwapRecord& r : m_records) {
         arr.push_back(r.ToJSON());

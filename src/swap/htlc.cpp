@@ -136,15 +136,17 @@ bool ExtractClaimSecret(const CScript& scriptSig,
         if (!scriptSig.GetOp(pc, opcode, pushed)) return false;
         ops.emplace_back(opcode, pushed);
     }
-    if (ops.size() < 4) return false;
-    // The final op is the redeem push; the selector sits immediately before it.
-    if (ops[ops.size() - 2].first != OP_1) return false;
+    // Fixed shape: <sig> <32-byte secret> OP_1 <redeemScript>. The size check is
+    // exact and the preimage is pinned at index 1, so a script with extra
+    // 32-byte padding cannot be read as a claim.
+    if (ops.size() != 4) return false;
+    if (ops[2].first != OP_1) return false;
+    if (ops[1].second.size() != 32) return false;
+    if (ops[0].second.empty()) return false;
 
-    // The preimage is any 32-byte push before the selector that hashes to the
-    // expected value; a wrong hash means this is not our claim.
-    for (size_t i = 0; i + 2 < ops.size(); ++i) {
-        const std::vector<unsigned char>& candidate = ops[i].second;
-        if (candidate.size() != 32) continue;
+    // Only the pinned secret position is considered.
+    {
+        const std::vector<unsigned char>& candidate = ops[1].second;
         unsigned char digest[32];
         CSHA256().Write(candidate.data(), candidate.size()).Finalize(digest);
         if (std::equal(secretHash.begin(), secretHash.end(), digest)) {
@@ -170,8 +172,9 @@ bool IsRefundSpend(const CScript& scriptSig, const CScript& redeemScript)
         if (!scriptSig.GetOp(pc, opcode, pushed)) return false;
         ops.emplace_back(opcode, pushed);
     }
-    if (ops.size() < 3) return false;
-    if (ops[ops.size() - 2].first != OP_0) return false;
+    // Fixed shape: <sig> OP_0 <redeemScript>.
+    if (ops.size() != 3) return false;
+    if (ops[1].first != OP_0) return false;
     const std::vector<unsigned char>& last = ops.back().second;
 
     const std::vector<unsigned char> redeem = Bytes(redeemScript);
