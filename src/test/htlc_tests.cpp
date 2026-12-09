@@ -143,6 +143,48 @@ BOOST_AUTO_TEST_CASE(htlc_refund_branch_is_distinguished)
     BOOST_CHECK(!htlc::IsRefundSpend(refundSig, other));
 }
 
+BOOST_AUTO_TEST_CASE(htlc_rejects_selector_in_the_wrong_position)
+{
+    // Regression: the selector used to be pushed first, which makes OP_IF test
+    // the signature instead of the selector and fails OP_EQUALVERIFY on chain.
+    // Both parsers must reject that layout rather than describe it as a valid
+    // claim or refund.
+    Fixture f;
+    const std::vector<unsigned char> sig(70, 0x45);
+
+    CScript legacyClaim;
+    legacyClaim << OP_1 << sig << f.secret << ToByteVector(f.redeem);
+    std::vector<unsigned char> extracted;
+    BOOST_CHECK(!htlc::ExtractClaimSecret(legacyClaim, f.hash, extracted));
+    BOOST_CHECK(!htlc::IsRefundSpend(legacyClaim, f.redeem));
+
+    CScript legacyRefund;
+    legacyRefund << OP_0 << sig << ToByteVector(f.redeem);
+    BOOST_CHECK(!htlc::IsRefundSpend(legacyRefund, f.redeem));
+    BOOST_CHECK(!htlc::ExtractClaimSecret(legacyRefund, f.hash, extracted));
+
+    // The correct layouts still parse.
+    const CScript goodClaim = htlc::ClaimScriptSig(sig, f.secret, f.redeem);
+    const CScript goodRefund = htlc::RefundScriptSig(sig, f.redeem);
+    BOOST_CHECK(htlc::ExtractClaimSecret(goodClaim, f.hash, extracted));
+    BOOST_CHECK(htlc::IsRefundSpend(goodRefund, f.redeem));
+}
+
+BOOST_AUTO_TEST_CASE(htlc_rejects_truncated_scripts)
+{
+    // A truncated or empty script must never be read as a valid branch: a
+    // false positive here would let a wallet record a spend it cannot see.
+    Fixture f;
+    std::vector<unsigned char> extracted;
+    const CScript empty;
+    BOOST_CHECK(!htlc::ExtractClaimSecret(empty, f.hash, extracted));
+    BOOST_CHECK(!htlc::IsRefundSpend(empty, f.redeem));
+
+    const CScript goodClaim = htlc::ClaimScriptSig(std::vector<unsigned char>(70, 0x45), f.secret, f.redeem);
+    CScript truncated(goodClaim.begin(), goodClaim.begin() + goodClaim.size() / 2);
+    BOOST_CHECK(!htlc::ExtractClaimSecret(truncated, f.hash, extracted));
+}
+
 BOOST_AUTO_TEST_CASE(htlc_rejects_malformed_escrows)
 {
     Fixture f;

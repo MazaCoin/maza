@@ -541,6 +541,13 @@ UniValue swapadoptfunding(const JSONRPCRequest& request)
 
     SwapStore& store = GetSwapStore();
     SwapRecord& rec = RequireSwap(store, request.params[0].get_str());
+    if (rec.role != "claim") {
+        // offer/accept escrows are funded by this wallet through swapfund, which
+        // creates the transaction and knows its inputs; adoption is only for the
+        // claim side, where the counterparty pays.
+        throw JSONRPCError(RPC_INVALID_PARAMETER,
+                           "swapadoptfunding is for claim-side swaps; use swapfund for " + rec.role);
+    }
     if (rec.status != "awaiting_funding") {
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "swap is " + rec.status + ", not awaiting_funding");
     }
@@ -609,7 +616,16 @@ UniValue swapadoptfunding(const JSONRPCRequest& request)
     rec.satoshis = tx->vout[vout].nValue;
     rec.funding_txid = txid;
     rec.funding_vout = vout;
-    rec.funding_height = hashBlock.IsNull() ? 0 : chainActive.Height();
+    // The funding block's own height, not the current tip: adoption can happen
+    // long after the funding confirmed.
+    int64_t adoptedHeight = 0;
+    if (!hashBlock.IsNull()) {
+        auto it = mapBlockIndex.find(hashBlock);
+        if (it != mapBlockIndex.end() && it->second != nullptr) {
+            adoptedHeight = it->second->nHeight;
+        }
+    }
+    rec.funding_height = adoptedHeight;
     rec.status = "locked";
     rec.updated_ts = GetTime();
     store.Update(rec);
