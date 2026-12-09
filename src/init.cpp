@@ -1643,8 +1643,14 @@ bool AppInitMain()
 
     // Either install a handler to notify us when genesis activates, or set fHaveGenesis directly.
     // No locking, as this happens before any background thread is started.
+    // Keep the connection handle: Boost 1.83 cannot compile
+    // signals2::disconnect() for a raw function pointer (it instantiates
+    // boost::function::target<>() with a function type), and comparing two
+    // boost::function objects is ambiguous. A default-constructed connection
+    // disconnects as a no-op, so this is safe on the else branch too.
+    boost::signals2::connection genesisWaitConn;
     if (chainActive.Tip() == nullptr) {
-        uiInterface.NotifyBlockTip.connect(BlockNotifyGenesisWait);
+        genesisWaitConn = uiInterface.NotifyBlockTip.connect(BlockNotifyGenesisWait);
     } else {
         fHaveGenesis = true;
     }
@@ -1668,7 +1674,7 @@ bool AppInitMain()
         while (!fHaveGenesis && !ShutdownRequested()) {
             condvar_GenesisWait.wait_for(lock, std::chrono::milliseconds(500));
         }
-        uiInterface.NotifyBlockTip.disconnect(BlockNotifyGenesisWait);
+        genesisWaitConn.disconnect();
     }
 
     if (ShutdownRequested()) {

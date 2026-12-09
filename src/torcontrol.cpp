@@ -4,6 +4,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <torcontrol.h>
+#include <boost/bind/bind.hpp>
+// Boost 1.83+ keeps the Bind placeholders out of the global namespace.
+using namespace boost::placeholders;
 #include <utilstrencodings.h>
 #include <netbase.h>
 #include <net.h>

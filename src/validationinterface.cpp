@@ -4,6 +4,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <validationinterface.h>
+#include <boost/bind/bind.hpp>
+// Boost 1.83+ keeps the Bind placeholders out of the global namespace.
+using namespace boost::placeholders;
 
 #include <init.h>
 #include <primitives/block.h>

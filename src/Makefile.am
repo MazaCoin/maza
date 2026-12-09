@@ -7,6 +7,10 @@ DIST_SUBDIRS = secp256k1 univalue
 AM_LDFLAGS = $(PTHREAD_CFLAGS) $(LIBTOOL_LDFLAGS) $(HARDENED_LDFLAGS)
 AM_CXXFLAGS = $(HARDENED_CXXFLAGS) $(ERROR_CXXFLAGS)
 AM_CPPFLAGS = $(HARDENED_CPPFLAGS)
+# Boost 1.83+ no longer puts the Bind placeholders (_1, _2, ...) in the
+# global namespace unless this is defined; this tree's 0.16-era code uses
+# them unqualified.
+AM_CPPFLAGS += -DBOOST_BIND_GLOBAL_PLACEHOLDERS
 EXTRA_LIBRARIES =
 
 if EMBEDDED_UNIVALUE
@@ -139,6 +143,7 @@ BITCOIN_CORE_H = \
   script/sign.h \
   script/standard.h \
   script/ismine.h \
+  swap/htlc.h \
   streams.h \
   support/allocators/secure.h \
   support/allocators/zeroafterfree.h \
@@ -167,6 +172,8 @@ BITCOIN_CORE_H = \
   wallet/fees.h \
   wallet/init.h \
   wallet/rpcwallet.h \
+  wallet/rpcswap.h \
+  wallet/swapstore.h \
   wallet/wallet.h \
   wallet/walletdb.h \
   wallet/walletutil.h \
@@ -215,6 +222,7 @@ libbitcoin_server_a_SOURCES = \
   rpc/rawtransaction.cpp \
   rpc/safemode.cpp \
   rpc/server.cpp \
+  rpc/swap.cpp \
   script/sigcache.cpp \
   script/ismine.cpp \
   timedata.cpp \
@@ -249,6 +257,8 @@ libbitcoin_wallet_a_SOURCES = \
   wallet/init.cpp \
   wallet/rpcdump.cpp \
   wallet/rpcwallet.cpp \
+  wallet/rpcswap.cpp \
+  wallet/swapstore.cpp \
   wallet/wallet.cpp \
   wallet/walletdb.cpp \
   wallet/walletutil.cpp \
@@ -396,6 +406,7 @@ libbitcoin_common_a_SOURCES = \
   scheduler.cpp \
   script/sign.cpp \
   script/standard.cpp \
+  swap/htlc.cpp \
   warnings.cpp \
   $(BITCOIN_CORE_H)
 
