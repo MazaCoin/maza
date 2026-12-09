@@ -97,16 +97,22 @@ CScript ClaimScriptSig(const std::vector<unsigned char>& derSig,
     if (secret.size() != 32) {
         throw std::invalid_argument("secret must be 32 bytes");
     }
+    // The branch selector must be pushed LAST, immediately before the redeem
+    // script: a P2SH spend pops the redeem script off the stack first, so the
+    // opcode underneath it is what OP_IF tests. Pushing the selector first makes
+    // OP_IF test the signature instead, taking the claim branch with the
+    // signature as the preimage and failing OP_EQUALVERIFY.
     CScript script;
-    script << OP_1 << derSig << secret << ToByteVector(redeemScript);
+    script << derSig << secret << OP_1 << ToByteVector(redeemScript);
     return script;
 }
 
 CScript RefundScriptSig(const std::vector<unsigned char>& derSig,
                         const CScript& redeemScript)
 {
+    // See ClaimScriptSig: the selector goes immediately before the redeem script.
     CScript script;
-    script << OP_0 << derSig << ToByteVector(redeemScript);
+    script << derSig << OP_0 << ToByteVector(redeemScript);
     return script;
 }
 
@@ -116,21 +122,28 @@ bool ExtractClaimSecret(const CScript& scriptSig,
 {
     CheckSecretHash(secretHash);
 
+    // Layout: <sig> <secret> OP_1 <redeemScript>. Parse the whole script, since
+    // the selector sits second to last, immediately before the redeem push.
+    std::vector<std::pair<opcodetype, std::vector<unsigned char>>> ops;
     CScript::const_iterator pc = scriptSig.begin();
     opcodetype opcode;
     std::vector<unsigned char> pushed;
-
-    // The claim branch is selected by OP_1; anything else is not a claim.
-    if (!scriptSig.GetOp(pc, opcode, pushed) || opcode != OP_1) {
-        return false;
-    }
-
     while (scriptSig.GetOp(pc, opcode, pushed)) {
-        if (pushed.size() != 32) continue;
+        ops.emplace_back(opcode, pushed);
+    }
+    if (ops.size() < 4) return false;
+    // The final op is the redeem push; the selector sits immediately before it.
+    if (ops[ops.size() - 2].first != OP_1) return false;
+
+    // The preimage is any 32-byte push before the selector that hashes to the
+    // expected value; a wrong hash means this is not our claim.
+    for (size_t i = 0; i + 2 < ops.size(); ++i) {
+        const std::vector<unsigned char>& candidate = ops[i].second;
+        if (candidate.size() != 32) continue;
         unsigned char digest[32];
-        CSHA256().Write(pushed.data(), pushed.size()).Finalize(digest);
+        CSHA256().Write(candidate.data(), candidate.size()).Finalize(digest);
         if (std::equal(secretHash.begin(), secretHash.end(), digest)) {
-            secretOut = pushed;
+            secretOut = candidate;
             return true;
         }
     }
@@ -143,15 +156,15 @@ bool IsRefundSpend(const CScript& scriptSig, const CScript& redeemScript)
     opcodetype opcode;
     std::vector<unsigned char> pushed;
 
-    // The refund branch is selected by OP_0.
-    if (!scriptSig.GetOp(pc, opcode, pushed) || opcode != OP_0) {
-        return false;
-    }
-
-    std::vector<unsigned char> last;
+    // Layout: <sig> OP_0 <redeemScript>. The selector is the op immediately
+    // before the redeem push, not the first one.
+    std::vector<std::pair<opcodetype, std::vector<unsigned char>>> ops;
     while (scriptSig.GetOp(pc, opcode, pushed)) {
-        if (!pushed.empty()) last = pushed;
+        ops.emplace_back(opcode, pushed);
     }
+    if (ops.size() < 3) return false;
+    if (ops[ops.size() - 2].first != OP_0) return false;
+    const std::vector<unsigned char>& last = ops.back().second;
 
     const std::vector<unsigned char> redeem = Bytes(redeemScript);
     return last.size() == redeem.size()
