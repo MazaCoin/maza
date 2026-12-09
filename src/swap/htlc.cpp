@@ -126,9 +126,14 @@ bool ExtractClaimSecret(const CScript& scriptSig,
     // the selector sits second to last, immediately before the redeem push.
     std::vector<std::pair<opcodetype, std::vector<unsigned char>>> ops;
     CScript::const_iterator pc = scriptSig.begin();
+    const CScript::const_iterator end = scriptSig.end();
     opcodetype opcode;
     std::vector<unsigned char> pushed;
-    while (scriptSig.GetOp(pc, opcode, pushed)) {
+    // A failing GetOp means a malformed or truncated push. Ending the loop on
+    // that (instead of looping to the end) would classify a script with valid
+    // leading pushes and garbage trailing bytes as a clean claim.
+    while (pc < end) {
+        if (!scriptSig.GetOp(pc, opcode, pushed)) return false;
         ops.emplace_back(opcode, pushed);
     }
     if (ops.size() < 4) return false;
@@ -159,7 +164,10 @@ bool IsRefundSpend(const CScript& scriptSig, const CScript& redeemScript)
     // Layout: <sig> OP_0 <redeemScript>. The selector is the op immediately
     // before the redeem push, not the first one.
     std::vector<std::pair<opcodetype, std::vector<unsigned char>>> ops;
-    while (scriptSig.GetOp(pc, opcode, pushed)) {
+    const CScript::const_iterator end = scriptSig.end();
+    while (pc < end) {
+        // Malformed trailing bytes must not be read as a clean refund script.
+        if (!scriptSig.GetOp(pc, opcode, pushed)) return false;
         ops.emplace_back(opcode, pushed);
     }
     if (ops.size() < 3) return false;

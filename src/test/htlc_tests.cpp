@@ -183,6 +183,23 @@ BOOST_AUTO_TEST_CASE(htlc_rejects_truncated_scripts)
     const CScript goodClaim = htlc::ClaimScriptSig(std::vector<unsigned char>(70, 0x45), f.secret, f.redeem);
     CScript truncated(goodClaim.begin(), goodClaim.begin() + goodClaim.size() / 2);
     BOOST_CHECK(!htlc::ExtractClaimSecret(truncated, f.hash, extracted));
+
+    // A valid prefix plus a truncated trailing push is malformed. The parser
+    // must not stop at the failure and call the leading pushes a clean script.
+    std::vector<unsigned char> bytes(goodClaim.begin(), goodClaim.end());
+    bytes.push_back(0x05);   // push 5 bytes...
+    bytes.push_back(0xaa);   // ...but only 2 follow
+    bytes.push_back(0xbb);
+    const CScript badTail(bytes.begin(), bytes.end());
+    BOOST_CHECK(!htlc::ExtractClaimSecret(badTail, f.hash, extracted));
+
+    // Build from one object: iterators from two separate temporaries would be a
+    // range over unrelated storage.
+    const CScript goodRefund = htlc::RefundScriptSig(std::vector<unsigned char>(70, 0x45), f.redeem);
+    std::vector<unsigned char> rbytes(goodRefund.begin(), goodRefund.end());
+    rbytes.push_back(0x4c);  // OP_PUSHDATA1 with no length byte
+    const CScript badRefundTail(rbytes.begin(), rbytes.end());
+    BOOST_CHECK(!htlc::IsRefundSpend(badRefundTail, f.redeem));
 }
 
 BOOST_AUTO_TEST_CASE(htlc_rejects_malformed_escrows)
