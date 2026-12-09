@@ -36,6 +36,7 @@
 #include "script/sign.h"
 #include "script/standard.h"
 #include "swap/htlc.h"
+#include "txmempool.h"
 #include "util.h"
 #include "utilstrencodings.h"
 #include "utiltime.h"
@@ -141,7 +142,25 @@ UniValue SpendEscrow(CWallet* pwallet, SwapStore& store, SwapRecord& rec, bool c
     const COutPoint outpoint(uint256S(rec.funding_txid), static_cast<uint32_t>(rec.funding_vout));
     Coin coin;
     if (!pcoinsTip->GetCoin(outpoint, coin) || coin.IsSpent()) {
-        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "escrow outpoint is already spent or unknown");
+        // Not in the UTXO set: either the escrow is still unconfirmed, or it was
+        // already spent. Tell those apart before refusing, because a claim or
+        // refund of a just-funded escrow is legitimate.
+        CTransactionRef fundingTx;
+        uint256 fundingBlock;
+        if (!GetTransaction(uint256S(rec.funding_txid), fundingTx, Params().GetConsensus(), fundingBlock, true)) {
+            fundingTx = mempool.get(uint256S(rec.funding_txid));
+        }
+        if (!fundingTx) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "escrow funding transaction is unknown");
+        }
+        LOCK(mempool.cs);
+        for (const auto& entry : mempool.mapTx) {
+            for (const CTxIn& in : entry.GetTx().vin) {
+                if (in.prevout == outpoint) {
+                    throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "escrow output is already being spent");
+                }
+            }
+        }
     }
 
     const CScript redeem = RedeemOf(rec);
@@ -450,6 +469,104 @@ UniValue swaprefund(const JSONRPCRequest& request)
     return SpendEscrow(pwallet, store, rec, false, std::vector<unsigned char>());
 }
 
+UniValue swapadoptfunding(const JSONRPCRequest& request)
+{
+    CWallet* pwallet = GetWalletForJSONRPCRequest(request);
+    if (!EnsureWalletIsAvailable(pwallet, request.fHelp)) return NullUniValue;
+    if (request.fHelp || request.params.size() != 3) {
+        throw std::runtime_error(
+            "swapadoptfunding \"swap_id\" \"txid\" vout\n"
+            "\nRecord an escrow that was funded by the counterparty, so a claim-side\n"
+            "swap can be claimed. The output must pay this swap's escrow script.\n"
+            "\nArguments:\n"
+            "1. \"swap_id\" (string, required) id returned by swapcreate\n"
+            "2. \"txid\"    (string, required) transaction that paid the escrow\n"
+            "3. vout         (numeric, required) escrow output index\n"
+            "\nResult: the updated swap record.\n"
+            "\nExamples:\n"
+            + HelpExampleCli("swapadoptfunding", "\"swp1a2b...\" \"9f8e...\" 0")
+            + HelpExampleRpc("swapadoptfunding", "\"swp1a2b...\", \"9f8e...\", 0")
+        );
+    }
+
+    SwapStore& store = GetSwapStore();
+    SwapRecord& rec = RequireSwap(store, request.params[0].get_str());
+    if (rec.status != "awaiting_funding") {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "swap is " + rec.status + ", not awaiting_funding");
+    }
+    const std::string txid = request.params[1].get_str();
+    if (!IsHex(txid) || txid.size() != 64) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "txid must be 32 bytes of hex");
+    }
+
+    int64_t vout = -1;
+    if (request.params[2].isNum()) {
+        vout = request.params[2].get_int64();
+    } else if (request.params[2].isStr()) {
+        const std::string s = request.params[2].get_str();
+        if (s.empty() || s.find_first_not_of("0123456789") != std::string::npos) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "vout must be a number");
+        }
+        vout = strtoll(s.c_str(), nullptr, 10);
+    } else {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "vout must be a number");
+    }
+
+    CTransactionRef tx;
+    uint256 hashBlock;
+    if (!GetTransaction(uint256S(txid), tx, Params().GetConsensus(), hashBlock, true)) {
+        // The counterparty may fund and tell us before it confirms, so fall back
+        // to the mempool before giving up.
+        tx = mempool.get(uint256S(txid));
+        if (!tx) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "no such transaction: " + txid);
+        }
+    }
+    if (vout < 0 || static_cast<size_t>(vout) >= tx->vout.size()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "vout is out of range for that transaction");
+    }
+
+    const CScript escrowScript = htlc::P2SHScriptPubKey(RedeemOf(rec));
+    if (tx->vout[vout].scriptPubKey != escrowScript) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "that output does not pay this swap's escrow script");
+    }
+
+    const COutPoint outpoint(uint256S(txid), static_cast<uint32_t>(vout));
+    if (!hashBlock.IsNull()) {
+        Coin coin;
+        if (!pcoinsTip->GetCoin(outpoint, coin) || coin.IsSpent()) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "escrow output is already spent");
+        }
+    } else {
+        // Unconfirmed: the coin is not in the UTXO set yet, so look for a
+        // mempool transaction that already spends this outpoint instead.
+        LOCK(mempool.cs);
+        for (const auto& entry : mempool.mapTx) {
+            for (const CTxIn& in : entry.GetTx().vin) {
+                if (in.prevout == outpoint) {
+                    throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "escrow output is already being spent");
+                }
+            }
+        }
+    }
+    if (tx->vout[vout].nValue < rec.satoshis) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER,
+                           strprintf("escrow holds %d satoshis, less than the agreed %d",
+                                     tx->vout[vout].nValue, rec.satoshis));
+    }
+
+    // Trust the chain over our own bookkeeping for the escrowed amount.
+    rec.satoshis = tx->vout[vout].nValue;
+    rec.funding_txid = txid;
+    rec.funding_vout = vout;
+    rec.funding_height = hashBlock.IsNull() ? 0 : chainActive.Height();
+    rec.status = "locked";
+    rec.updated_ts = GetTime();
+    store.Update(rec);
+    SaveStore(store);
+    return rec.ToJSON();
+}
+
 UniValue swapget(const JSONRPCRequest& request)
 {
     CWallet* pwallet = GetWalletForJSONRPCRequest(request);
@@ -502,6 +619,7 @@ static const CRPCCommand commands[] =
   //  --------------------- ------------------------  -----------------------  ----------
     { "swap",               "swapcreate",             &swapcreate,             {"role", "target_chain", "cp_pubkey", "amount", "secret_hash", "refund_blocks"} },
     { "swap",               "swapfund",               &swapfund,               {"swap_id"} },
+    { "swap",               "swapadoptfunding",       &swapadoptfunding,       {"swap_id", "txid", "vout"} },
     { "swap",               "swapclaim",              &swapclaim,              {"swap_id", "secret"} },
     { "swap",               "swaprefund",             &swaprefund,             {"swap_id"} },
     { "swap",               "swapget",                &swapget,                {"swap_id"} },

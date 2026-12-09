@@ -48,10 +48,21 @@ CScript ScriptArg(const UniValue& value, const std::string& name)
 
 int64_t LocktimeArg(const UniValue& value)
 {
-    if (!value.isNum()) {
+    int64_t locktime = 0;
+    if (value.isNum()) {
+        locktime = value.get_int64();
+    } else if (value.isStr()) {
+        // maza-cli hands parameters over as JSON strings for commands that have
+        // no entry in the RPC conversion table.
+        const std::string s = value.get_str();
+        if (s.empty() || s.find_first_not_of("0123456789") != std::string::npos) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "locktime must be a block height");
+        }
+        locktime = strtoll(s.c_str(), nullptr, 10);
+    } else {
         throw JSONRPCError(RPC_INVALID_PARAMETER, "locktime must be a block height");
     }
-    return value.get_int64();
+    return locktime;
 }
 
 // htlc:: throws std::invalid_argument for malformed escrow parameters; surface
