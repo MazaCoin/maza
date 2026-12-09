@@ -48,6 +48,8 @@
 
 #include <univalue.h>
 
+#include <set>
+
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -272,6 +274,13 @@ UniValue swapcreate(const JSONRPCRequest& request)
         throw JSONRPCError(RPC_INVALID_PARAMETER, "role must be offer, accept or claim");
     }
     const std::string target = request.params[1].get_str();
+    // Only labels this wallet can actually settle against are accepted; a typo
+    // in the counterparty chain would otherwise be recorded as a real swap.
+    static const std::set<std::string> kTargetChains = {"BTC", "LTC", "DOGE"};
+    if (kTargetChains.count(target) == 0) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER,
+                           "target_chain must be one of BTC, LTC, DOGE (got \"" + target + "\")");
+    }
     const std::vector<unsigned char> cpBytes = HexArg(request.params[2], "cp_pubkey");
     const CPubKey cpPub(cpBytes);
     if (!cpPub.IsValid() || cpPub.size() != 33) {
@@ -430,9 +439,27 @@ UniValue swapfund(const JSONRPCRequest& request)
         throw JSONRPCError(RPC_WALLET_ERROR, "funding transaction has no escrow output");
     }
 
+    // CommitTransaction logs and swallows a mempool rejection and still returns
+    // true, so confirm the funding actually landed before the record claims it.
+    int64_t fundingHeight = 0;
+    const CWalletTx* funding = pwallet->GetWalletTx(wtxNew.GetHash());
+    const int depth = (funding != nullptr) ? funding->GetDepthInMainChain() : 0;
+    if (!mempool.exists(wtxNew.GetHash()) && depth <= 0) {
+        throw JSONRPCError(RPC_WALLET_ERROR,
+                           "the funding transaction did not enter the mempool; the swap record is unchanged");
+    }
+    if (depth > 0 && funding != nullptr) {
+        // Use the height the funding tx actually confirmed at, not the tip.
+        const uint256& blockHash = funding->hashBlock;
+        auto it = mapBlockIndex.find(blockHash);
+        if (it != mapBlockIndex.end() && it->second != nullptr) {
+            fundingHeight = it->second->nHeight;
+        }
+    }
+
     rec.funding_txid = wtxNew.GetHash().GetHex();
     rec.funding_vout = vout;
-    rec.funding_height = chainActive.Height();
+    rec.funding_height = fundingHeight;
     rec.status = "locked";
     rec.updated_ts = GetTime();
     store.Update(rec);

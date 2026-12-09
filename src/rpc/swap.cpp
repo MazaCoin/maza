@@ -176,7 +176,7 @@ UniValue swapclaimscriptsig(const JSONRPCRequest& request)
             "2. \"secret\"        (string, required) the 32-byte swap secret, hex\n"
             "3. \"redeem_script\" (string, required) the escrow redeem script, hex\n"
             "\nResult:\n"
-            "\"scriptsig\" (string) OP_1 <sig> <secret> <redeemScript>, hex\n"
+            "\"scriptsig\" (string) <sig> <secret> OP_1 <redeemScript>, hex\n"
             "\nExamples:\n"
             + HelpExampleCli("swapclaimscriptsig", "\"3045...\" \"1076...\" \"63a820...\"")
             + HelpExampleRpc("swapclaimscriptsig", "\"3045...\", \"1076...\", \"63a820...\"")
@@ -202,7 +202,7 @@ UniValue swaprefundscriptsig(const JSONRPCRequest& request)
             "1. \"signature\"     (string, required) DER signature over the refund transaction, hex\n"
             "2. \"redeem_script\" (string, required) the escrow redeem script, hex\n"
             "\nResult:\n"
-            "\"scriptsig\" (string) OP_0 <sig> <redeemScript>, hex\n"
+            "\"scriptsig\" (string) <sig> OP_0 <redeemScript>, hex\n"
             "\nExamples:\n"
             + HelpExampleCli("swaprefundscriptsig", "\"3045...\" \"63a820...\"")
             + HelpExampleRpc("swaprefundscriptsig", "\"3045...\", \"63a820...\"")

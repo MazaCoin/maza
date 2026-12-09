@@ -11,8 +11,12 @@
 //   OP_ELSE <locktime> OP_CHECKLOCKTIMEVERIFY OP_DROP <refundPub> OP_CHECKSIG
 //   OP_ENDIF
 //
-// Claim scriptSig:   OP_1 <sig> <secret> <redeemScript>
-// Refund scriptSig:  OP_0 <sig> <redeemScript>
+// Claim scriptSig:   <sig> <secret> OP_1 <redeemScript>
+// Refund scriptSig:  <sig> OP_0 <redeemScript>
+//
+// The selector is pushed LAST, immediately before the redeem script: a P2SH
+// spend pops the redeem script off the stack first, so the opcode underneath it
+// is what OP_IF tests.
 //
 // MAZA is not Bitcoin: the P2SH base58 version byte comes from this chain's
 // chainparams (9), never a hardcoded Bitcoin constant.
