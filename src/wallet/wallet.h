@@ -17,6 +17,8 @@
 #include <script/sign.h>
 #include <wallet/crypter.h>
 #include <wallet/walletdb.h>
+#include <wallet/wallet_profiles.h>
+#include <wallet/bip39.h>
 #include <wallet/rpcwallet.h>
 #include <consensus/params.h>   // Maza: Hive
 
@@ -747,6 +749,7 @@ private:
 
     /* the HD chain data model (external chain counters) */
     CHDChain hdChain;
+    WalletProfile walletProfile{WalletProfile::LEGACY_HD};
 
     /* HD derive new child key (on internal or external chain) */
     void DeriveNewChildKey(CWalletDB &walletdb, CKeyMetadata& metadata, CKey& secret, bool internal = false);
@@ -1182,6 +1185,15 @@ public:
        caller must ensure the current wallet version is correct before calling
        this function). */
     bool SetHDMasterKey(const CPubKey& key);
+
+    /** BIP39/BIP44: Generate a new mnemonic-based master key with m/44'/13'/0' derivation */
+    std::string GenerateNewBIP39MasterKey(int strength_bits = 128);
+
+    /** BIP39/BIP44: Import an existing mnemonic and derive master key */
+    bool ImportBIP39Mnemonic(const std::string& mnemonic, const std::string& passphrase = "");
+
+    /** Get current wallet profile */
+    WalletProfile GetWalletProfile() const { return walletProfile; }
 
     /**
      * Blocks until the wallet state is up-to-date to /at least/ the current

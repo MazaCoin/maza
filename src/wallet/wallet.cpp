@@ -679,8 +679,9 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
         Lock();
         Unlock(strWalletPassphrase);
 
-        // if we are using HD, replace the HD master key (seed) with a new one
-        if (IsHDEnabled()) {
+        // if we are using LEGACY HD, replace the HD master key (seed) with a new one
+        // BIP39_BIP44 wallets must NOT replace the master key - it's derived from the mnemonic
+        if (IsHDEnabled() && walletProfile == WalletProfile::LEGACY_HD) {
             if (!SetHDMasterKey(GenerateNewHDMasterKey())) {
                 return false;
             }
@@ -1499,6 +1500,108 @@ bool CWallet::IsHDEnabled() const
 {
     return !hdChain.masterKeyID.IsNull();
 }
+
+std::string CWallet::GenerateNewBIP39MasterKey(int strength_bits)
+{
+    // Generate BIP39 mnemonic
+    std::string mnemonic = bip39::GenerateMnemonic(strength_bits);
+    if (mnemonic.empty()) {
+        throw std::runtime_error("Failed to generate BIP39 mnemonic");
+    }
+
+    // Derive seed from mnemonic
+    std::vector<unsigned char> seed = bip39::MnemonicToSeed(mnemonic, "");
+
+    // Create BIP32 master key from seed
+    CExtKey masterKey;
+    masterKey.SetMaster(&seed[0], seed.size());
+
+    // Derive m/44'/13'/0' (BIP44 for Maza coin type 13)
+    CExtKey purposeKey, coinTypeKey, accountKey;
+    if (!masterKey.Derive(purposeKey, 44 | 0x80000000)) // m/44'
+        throw std::runtime_error("BIP44 purpose derivation failed");
+    if (!purposeKey.Derive(coinTypeKey, 13 | 0x80000000)) // m/44'/13'
+        throw std::runtime_error("BIP44 coin type derivation failed");
+    if (!coinTypeKey.Derive(accountKey, 0 | 0x80000000)) // m/44'/13'/0'
+        throw std::runtime_error("BIP44 account derivation failed");
+
+    // Store the account-level extended key as our HD master
+    CPubKey masterPubKey = accountKey.key.GetPubKey();
+    
+    int64_t nCreationTime = GetTime();
+    CKeyMetadata metadata(nCreationTime);
+    metadata.hdKeypath = "m/44'/13'/0'";
+    metadata.hdMasterKeyID = masterPubKey.GetID();
+
+    {
+        LOCK(cs_wallet);
+        mapKeyMetadata[masterPubKey.GetID()] = metadata;
+        if (!AddKeyPubKey(accountKey.key, masterPubKey))
+            throw std::runtime_error(std::string(__func__) + ": AddKeyPubKey failed");
+        
+        // Set wallet profile to BIP39_BIP44
+        walletProfile = WalletProfile::BIP39_BIP44;
+        
+        // Update HD chain
+        CHDChain newHdChain;
+        newHdChain.nVersion = CHDChain::VERSION_HD_CHAIN_SPLIT;
+        newHdChain.masterKeyID = masterPubKey.GetID();
+        SetHDChain(newHdChain, false);
+    }
+
+    return mnemonic;
+}
+
+bool CWallet::ImportBIP39Mnemonic(const std::string& mnemonic, const std::string& passphrase)
+{
+    if (!bip39::ValidateMnemonic(mnemonic)) {
+        return false;
+    }
+
+    // Derive seed from mnemonic
+    std::vector<unsigned char> seed = bip39::MnemonicToSeed(mnemonic, passphrase);
+
+    // Create BIP32 master key from seed
+    CExtKey masterKey;
+    masterKey.SetMaster(&seed[0], seed.size());
+
+    // Derive m/44'/13'/0' (BIP44 for Maza coin type 13)
+    CExtKey purposeKey, coinTypeKey, accountKey;
+    if (!masterKey.Derive(purposeKey, 44 | 0x80000000))
+        return false;
+    if (!purposeKey.Derive(coinTypeKey, 13 | 0x80000000))
+        return false;
+    if (!coinTypeKey.Derive(accountKey, 0 | 0x80000000))
+        return false;
+
+    // Store the account-level extended key as our HD master
+    CPubKey masterPubKey = accountKey.key.GetPubKey();
+    
+    int64_t nCreationTime = GetTime();
+    CKeyMetadata metadata(nCreationTime);
+    metadata.hdKeypath = "m/44'/13'/0'";
+    metadata.hdMasterKeyID = masterPubKey.GetID();
+
+    {
+        LOCK(cs_wallet);
+        mapKeyMetadata[masterPubKey.GetID()] = metadata;
+        if (!AddKeyPubKey(accountKey.key, masterPubKey))
+            return false;
+        
+        // Set wallet profile to BIP39_BIP44
+        walletProfile = WalletProfile::BIP39_BIP44;
+        
+        // Update HD chain
+        CHDChain newHdChain;
+        newHdChain.nVersion = CHDChain::VERSION_HD_CHAIN_SPLIT;
+        newHdChain.masterKeyID = masterPubKey.GetID();
+        SetHDChain(newHdChain, false);
+    }
+
+    return true;
+}
+
+
 
 int64_t CWalletTx::GetTxTime() const
 {

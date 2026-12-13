@@ -2957,6 +2957,90 @@ UniValue walletpassphrasechange(const JSONRPCRequest& request)
 }
 
 
+
+UniValue createmnemonicwallet(const JSONRPCRequest& request)
+{
+    CWallet * const pwallet = GetWalletForJSONRPCRequest(request);
+    if (!EnsureWalletIsAvailable(pwallet, request.fHelp)) {
+        return NullUniValue;
+    }
+
+    if (request.fHelp || request.params.size() > 1)
+        throw std::runtime_error(
+            "createmnemonicwallet ( \"strength\" )\n"
+            "\nCreate a new BIP39/BIP44 mnemonic wallet.\n"
+            "\nArguments:\n"
+            "1. \"strength\"     (numeric, optional, default=128) Entropy bits: 128 for 12 words, 256 for 24 words\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"mnemonic\": \"...\",   (string) The BIP39 mnemonic phrase\n"
+            "  \"derivation_path\": \"m/44'/13'/0'\", (string) BIP44 derivation path\n"
+            "}\n"
+            + HelpExampleCli("createmnemonicwallet", "")
+            + HelpExampleRpc("createmnemonicwallet", "")
+        );
+
+    EnsureWalletIsUnlocked(pwallet);
+
+    int strength_bits = 128;
+    if (!request.params[0].isNull()) {
+        strength_bits = request.params[0].get_int();
+        if (strength_bits != 128 && strength_bits != 256) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Strength must be 128 (12 words) or 256 (24 words)");
+        }
+    }
+
+    LOCK(pwallet->cs_wallet);
+    std::string mnemonic = pwallet->GenerateNewBIP39MasterKey(strength_bits);
+
+    UniValue result(UniValue::VOBJ);
+    result.pushKV("mnemonic", mnemonic);
+    result.pushKV("derivation_path", "m/44'/13'/0'");
+    return result;
+}
+
+UniValue importmnemonic(const JSONRPCRequest& request)
+{
+    CWallet * const pwallet = GetWalletForJSONRPCRequest(request);
+    if (!EnsureWalletIsAvailable(pwallet, request.fHelp)) {
+        return NullUniValue;
+    }
+
+    if (request.fHelp || request.params.size() < 1 || request.params.size() > 2)
+        throw std::runtime_error(
+            "importmnemonic \"mnemonic\" ( \"passphrase\" )\n"
+            "\nImport a BIP39 mnemonic phrase to restore a wallet.\n"
+            "\nArguments:\n"
+            "1. \"mnemonic\"     (string, required) The BIP39 mnemonic phrase\n"
+            "2. \"passphrase\"   (string, optional) Optional passphrase for additional security\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"success\": true|false, (boolean) Whether import succeeded\n"
+            "  \"derivation_path\": \"m/44'/13'/0'\", (string) BIP44 derivation path used\n"
+            "}\n"
+            + HelpExampleCli("importmnemonic", "\"abandon abandon ... about\"")
+            + HelpExampleRpc("importmnemonic", "\"abandon abandon ... about\"")
+        );
+
+    EnsureWalletIsUnlocked(pwallet);
+
+    std::string mnemonic = request.params[0].get_str();
+    std::string passphrase = "";
+    if (!request.params[1].isNull()) {
+        passphrase = request.params[1].get_str();
+    }
+
+    LOCK(pwallet->cs_wallet);
+    bool success = pwallet->ImportBIP39Mnemonic(mnemonic, passphrase);
+
+    UniValue result(UniValue::VOBJ);
+    result.pushKV("success", success);
+    if (success) {
+        result.pushKV("derivation_path", "m/44'/13'/0'");
+    }
+    return result;
+}
+
 UniValue walletlock(const JSONRPCRequest& request)
 {
     CWallet * const pwallet = GetWalletForJSONRPCRequest(request);
@@ -4110,6 +4194,8 @@ static const CRPCCommand commands[] =
     { "wallet",             "setaccount",               &setaccount,               {"address","account"} },
     { "wallet",             "settxfee",                 &settxfee,                 {"amount"} },
     { "wallet",             "signmessage",              &signmessage,              {"address","message"} },
+    { "wallet",             "createmnemonicwallet",     &createmnemonicwallet,     {"strength"} },
+    { "wallet",             "importmnemonic",           &importmnemonic,           {"mnemonic","passphrase"} },
     { "wallet",             "walletlock",               &walletlock,               {} },
     { "wallet",             "walletpassphrasechange",   &walletpassphrasechange,   {"oldpassphrase","newpassphrase"} },
     { "wallet",             "walletpassphrase",         &walletpassphrase,         {"passphrase","timeout"} },
