@@ -3125,12 +3125,27 @@ std::string GetDeterministicRandString(const CBlockIndex* pindexPrev) {
 
 // Maza: Hive: Get tx by given hash, from a block at given chain height
 bool GetTxByHashAndHeight(const uint256 txHash, const int nHeight, CTransactionRef& txNew, CBlockIndex& foundAtOut, CBlockIndex* pindex, const Consensus::Params& consensusParams) {
+    // Maza: Hive: nHeight is a signed int, but callers derive it from a uint32_t
+    // field of the block's Hive proof. A value in [0x80000000, 0xFFFFFFFF]
+    // converts to a negative int here, which passes the guard below (a real
+    // chain height is never negative) and then drives the walk-back loop past
+    // genesis, where assert(pindex->pprev) aborts the node -- or, under NDEBUG,
+    // dereferences a null pprev. Reject negative heights explicitly, and stop
+    // the walk at genesis instead of trusting assert to catch it.
+    //
+    // No block's validity changes: a BCT can only exist at a height that is
+    // already in the index, so a negative or out-of-range height could never
+    // have matched a transaction anyway.
+    if (nHeight < 0)
+        return false;
+
     // Check that we are stepping back from a point AFTER the requested height
     if (pindex->nHeight < nHeight)
         return false;
 
     while(pindex->nHeight > nHeight) {
-        assert(pindex->pprev);
+        if (!pindex->pprev)
+            return false;
         pindex = pindex->pprev;
     }
 

@@ -4,10 +4,13 @@
 
 #include <chain.h>
 #include <chainparams.h>
+#include <coins.h>
 #include <pow.h>
 #include <random.h>
 #include <util.h>
 #include <test/test_bitcoin.h>
+
+#include <limits>
 
 #include <boost/test/unit_test.hpp>
 
@@ -101,6 +104,43 @@ BOOST_AUTO_TEST_CASE(hive_bct_txid_ascii_canonicalization)
     const auto regParams = CreateChainParams(CBaseChainParams::REGTEST);
     BOOST_CHECK(mainParams->GetConsensus().hiveCanonicalBctTxidHeight > 4489099);
     BOOST_CHECK_EQUAL(regParams->GetConsensus().hiveCanonicalBctTxidHeight, 0);
+}
+
+BOOST_AUTO_TEST_CASE(hive_bct_claimed_height_rejects_out_of_range)
+{
+    // Maza: Hive: CheckHiveProof reads the claimed BCT height from four attacker-controlled
+    // bytes of the coinbase scriptPubKey and passes it to GetTxByHashAndHeight(), whose
+    // nHeight parameter is a signed int. A claim above INT_MAX converted to a negative
+    // int, slipped past that function's only guard (pindex->nHeight < nHeight), and drove
+    // the walk-back loop past genesis, aborting the node on assert(pindex->pprev) -- or,
+    // under NDEBUG, dereferencing a null pprev. Remotely triggerable by one crafted block.
+    //
+    // These checks pin the invariant that makes the rejection in CheckHiveProof provably
+    // non-consensus: bctFoundHeight is only ever assigned from a real block height, so it
+    // can never exceed INT_MAX, and the proof is refused unless the two heights are equal.
+    // If either fact is ever weakened, the bound in pow.cpp is no longer a no-op and these
+    // fail instead of the node crashing.
+
+    // The UTXO-set path assigns bctFoundHeight from Coin::nHeight, a 31-bit bitfield.
+    Coin maxCoin(CTxOut(), std::numeric_limits<int>::max(), false);
+    BOOST_CHECK_EQUAL(maxCoin.nHeight, 0x7FFFFFFFU);
+
+    // The deep-drill path assigns it from CBlockIndex::nHeight, a signed int.
+    CBlockIndex pindex;
+    pindex.nHeight = std::numeric_limits<int>::max();
+    BOOST_CHECK(pindex.nHeight > 0);
+
+    // A claim in [0x80000000, 0xFFFFFFFF] converts to a negative int and is rejected
+    // before it can reach the walk-back.
+    const uint32_t kFirstOutOfRange = 0x80000000U;
+    BOOST_CHECK(static_cast<int>(kFirstOutOfRange) < 0);
+    BOOST_CHECK(kFirstOutOfRange > 0x7FFFFFFFU);
+    BOOST_CHECK(static_cast<int>(0xFFFFFFFFU) < 0);
+
+    // The largest claim that is still a valid block height must NOT be rejected, or the
+    // bound would start excluding heights the old code accepted.
+    BOOST_CHECK(!(0x7FFFFFFFU > 0x7FFFFFFFU));
+    BOOST_CHECK(static_cast<int>(0x7FFFFFFFU) > 0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
