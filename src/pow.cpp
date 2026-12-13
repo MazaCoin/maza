@@ -147,9 +147,15 @@ unsigned int DarkGravityWave(const CBlockIndex* pindexLast, const CBlockHeader *
     arith_uint256 bnPastTargetAvg;
 
     for (unsigned int nCountBlocks = 1; nCountBlocks <= nPastBlocks; nCountBlocks++) {
-        // Maza: Hive: Skip over Hivemined blocks; we only want to consider PoW blocks
-       
-
+        // Maza: Hive: NOTE -- this loop does NOT skip Hivemined blocks, contrary to an
+        // earlier version of this comment. It averages pindex->nBits over the last
+        // nPastBlocks blocks regardless of how they were mined. That is harmless here
+        // only because Hive blocks cannot exist while DGW is the active retarget
+        // (CheckHiveProof rejects them before MinotaurX activation), so no bee target
+        // is ever fed into this average. Do not copy this pattern: the live retarget,
+        // GetNextWorkRequiredLWMA, really does skip Hivemined blocks. Making DGW
+        // consistent with LWMA would change historical difficulty, so the comment is
+        // corrected instead of the code.
         arith_uint256 bnTarget = arith_uint256().SetCompact(pindex->nBits);
         if (nCountBlocks == 1) {
             bnPastTargetAvg = bnTarget;
@@ -541,6 +547,32 @@ bool CheckHiveProof(const CBlock* pblock, const Consensus::Params& consensusPara
     uint32_t bctClaimedHeight = ReadLE32(&txCoinbase->vout[0].scriptPubKey[8]);
     if (verbose)
         LogPrintf("CheckHiveProof: bctHeight           = %i\n", bctClaimedHeight);
+
+    // Maza: Hive: Reject a claimed BCT height that cannot be a block height at all.
+    //
+    // bctClaimedHeight is attacker-controlled (four bytes of the proof script) and is
+    // handed to GetTxByHashAndHeight(), whose nHeight parameter is a signed int. Any
+    // value in [0x80000000, 0xFFFFFFFF] converts to a negative int, which slips past
+    // that function's only guard (pindex->nHeight < nHeight) and drives its walk-back
+    // loop past genesis, where assert(pindex->pprev) aborts the node -- or, under
+    // NDEBUG, dereferences a null pprev. One crafted Hive block therefore crashed
+    // every peer that validated it, remotely and repeatably.
+    //
+    // This is not a consensus change. bctFoundHeight is only ever assigned from a real
+    // block height (coin.nHeight from the UTXO set, or foundAt.nHeight from the
+    // walk-back), so it is always >= 0 and <= INT_MAX. The proof is rejected below
+    // unless bctFoundHeight == bctClaimedHeight, so a claim above INT_MAX could never
+    // have been accepted on any network. Rejecting it here turns a crash into the
+    // rejection the code already made.
+    //
+    // Deliberately NOT bounded against pindexPrev->nHeight: that tighter bound would
+    // also reject claims between the tip and INT_MAX, which the walk-back already
+    // refuses, and its equivalence would rest on beeGestationBlocks being positive --
+    // which regtest never initializes. This bound needs no consensus parameter.
+    if (bctClaimedHeight > 0x7FFFFFFFU) {
+        LogPrintf("CheckHiveProof: Claimed BCT height %u is not a valid block height\n", bctClaimedHeight);
+        return false;
+    }
 
     // Get community contrib flag (byte 12)
     bool communityContrib = txCoinbase->vout[0].scriptPubKey[12] == OP_TRUE;
